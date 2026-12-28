@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIITE Admin</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; color: #172033; background: #eef2f7; }
+  header { background: #12355b; color: #fff; padding: 16px 20px; border-bottom: 6px solid #f2b134; }
+  main, #login { max-width: 520px; margin: auto; padding: 20px; }
+  input, textarea, select, button { font: inherit; width: 100%; padding: 12px; margin-bottom: 10px; border-radius: 10px; border: 2px solid #c9d3e0; }
+  button { background: #f2b134; border: 0; font-weight: 700; color: #172033; cursor: pointer; }
+  #list button { background: #fff; text-align: left; font-weight: 400; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><h1>SIITE Admin</h1></header>
+
+<form id="login">
+  <input id="pass" type="password" placeholder="Admin password" aria-label="Admin password" required>
+  <button>Log in</button>
+</form>
+
+<main hidden>
+  <p id="msg" role="status"></p>
+  <h2>Student details</h2>
+  <form id="student">
+    <input name="username" placeholder="Username (example: student1)" pattern="[a-z0-9._\-]+" title="Small letters and numbers, no spaces" autocapitalize="none" required>
+    <input name="name" placeholder="Full name">
+    <input name="studentId" placeholder="Student ID">
+    <input name="course" placeholder="Course">
+    <textarea name="about" rows="3" placeholder="About student"></textarea>
+    <select name="paid" aria-label="Payment"><option value="no">Not paid</option><option value="yes">Paid</option></select>
+    <input name="photo" type="url" placeholder="Photo link">
+    <input name="classroom" type="url" placeholder="Google Classroom link (only for paid)">
+    <textarea name="result" rows="3" placeholder="Exam result"></textarea>
+    <button>Save student</button>
+  </form>
+  <h2>Add many students</h2>
+  <p>One student per line: username, password, student ID, name, course. You can paste from Excel.</p>
+  <textarea id="bulk" rows="6" aria-label="Student list" placeholder="student1, Pass#4821, SIITE001, Sample Student, English"></textarea>
+  <button id="addAll">Add all</button>
+  <p id="report" role="status" style="white-space:pre-line"></p>
+  <h2>Students <span id="count"></span></h2>
+  <input id="search" placeholder="Search name or username" aria-label="Search">
+  <div id="list"></div>
+  <button id="out">Log out</button>
+</main>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, setDoc, getDocs, collection }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const app = initializeApp({
+  apiKey: "AIzaSyCYykpNRFRNSNvHCs7VX2kJDP8rLzLrKeg",
+  authDomain: "my-first-app-7c6f2.firebaseapp.com",
+  projectId: "my-first-app-7c6f2",
+  appId: "1:124344430569:web:aa17271c4ed1d8b9872578"
+});
+const auth = getAuth(app), db = getFirestore(app);
+// Second connection, so creating students does not log the admin out
+const maker = getAuth(initializeApp(app.options, "maker"));
+const ADMIN = "admin@siite.app";
+const $ = s => document.querySelector(s);
+const say = t => { $("#msg").textContent = t; alert(t); };
+const fields = ["name", "studentId", "course", "about", "photo", "classroom", "result"];
+const form = $("#student");
+
+function filter() {
+  const q = $("#search").value.trim().toLowerCase();
+  [...$("#list").children].forEach(b => b.hidden = !b.textContent.toLowerCase().includes(q));
+}
+$("#search").oninput = filter;
+
+async function loadList() {
+  const snap = await getDocs(collection(db, "students"));
+  $("#list").replaceChildren(...snap.docs.map(d => {
+    const b = document.createElement("button");
+    b.textContent = d.id + "  " + (d.data().name || "");
+    b.onclick = () => {
+      form.elements.username.value = d.id;
+      fields.forEach(f => form.elements[f].value = d.data()[f] || "");
+      form.elements.paid.value = d.data().paid ? "yes" : "no";
+      form.scrollIntoView();
+    };
+    return b;
+  }));
+  $("#count").textContent = "(" + snap.size + ")";
+  filter();
+}
+
+$("#login").onsubmit = async e => {
+  e.preventDefault();
+  try { await signInWithEmailAndPassword(auth, ADMIN, $("#pass").value); }
+  catch (err) { alert("Could not log in: " + err.code); }
+};
+
+onAuthStateChanged(auth, async user => {
+  const ok = user?.email === ADMIN;
+  $("#login").hidden = ok;
+  $("main").hidden = !ok;
+  $("#login").reset();
+  if (!ok) return;
+  try {
+    await loadList();
+  } catch (err) { say("Could not load: " + err.code); }
+});
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  const data = Object.fromEntries(fields.map(f => [f, form.elements[f].value.trim()]));
+  data.paid = form.elements.paid.value === "yes";
+  if (!data.paid) data.classroom = "";
+  try {
+    await setDoc(doc(db, "students", form.elements.username.value.trim()), data, { merge: true });
+    form.reset();
+    await loadList();
+    say("Student saved.");
+  } catch (err) { say("Could not save: " + err.code); }
+};
+
+$("#addAll").onclick = async () => {
+  const lines = $("#bulk").value.split("\n").filter(l => l.trim());
+  const failed = [];
+  let done = 0;
+  $("#addAll").disabled = true;
+  for (const [i, line] of lines.entries()) {
+    $("#report").textContent = "Adding " + (i + 1) + " of " + lines.length + "...";
+    const [u = "", password = "", studentId = "", name = "", course = ""] =
+      line.split(line.includes("\t") ? "\t" : ",").map(x => x.trim());
+    const username = u.toLowerCase();
+    try {
+      if (!/^[a-z0-9._-]+$/.test(username) || username === "admin") throw { code: "bad username" };
+      let isNew = true;
+      try {
+        await createUserWithEmailAndPassword(maker, username + "@siite.app", password);
+      } catch (err) {
+        if (err.code !== "auth/email-already-in-use") throw err;
+        isNew = false;
+      }
+      const data = { studentId, name, course };
+      if (isNew) data.paid = false;
+      await setDoc(doc(db, "students", username), data, { merge: true });
+      done++;
+    } catch (err) {
+      failed.push("Line " + (i + 1) + " (" + username + "): " + err.code);
+    }
+  }
+  await signOut(maker);
+  await loadList();
+  $("#addAll").disabled = false;
+  if (!failed.length) $("#bulk").value = "";
+  $("#report").textContent = done + " saved, " + failed.length + " failed.\n" + failed.join("\n");
+};
+
+$("#out").onclick = () => signOut(auth);
+</script>
+</body>
+</html>
